@@ -1,0 +1,17 @@
+services:
+  missing:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: missinginms
+    working_dir: /app
+    env_file:
+      - .env
+    environment:
+      DB_PATH: /app/data/missinginms.sqlite3
+    volumes:
+      - .:/app          # <-- mounts entire project into container live
+      - ./data:/app/data
+      - ./logs:/app/logs
+    command: ["python", "-m", "scraper.cli", "seed"]
+    restart: "no"
