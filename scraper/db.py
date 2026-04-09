@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import json
 import sqlite3
 from pathlib import Path
@@ -11,7 +12,7 @@ from scraper.config import Settings
 def get_connection(settings: Settings) -> sqlite3.Connection:
     conn = sqlite3.connect(settings.db_path)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA journal_mode=DELETE;")
     conn.execute("PRAGMA foreign_keys=ON;")
     conn.execute("PRAGMA synchronous=NORMAL;")
     return conn
@@ -223,3 +224,47 @@ def get_case_by_profile_number(conn: sqlite3.Connection, profile_number: int) ->
         (profile_number,),
     )
     return cur.fetchone()
+
+
+def export_to_csv(conn: sqlite3.Connection, output_path: Path) -> int:
+    cur = conn.execute("""
+        SELECT
+            profile_number,
+            full_name,
+            first_name,
+            middle_name,
+            last_name,
+            case_status,
+            repository_status,
+            general_age,
+            sex,
+            race_ancestry,
+            eye_color,
+            hair_description,
+            date_missing,
+            date_last_seen,
+            city,
+            county,
+            state,
+            agency_name,
+            agency_telephone,
+            agency_contact,
+            case_circumstances,
+            profile_url
+        FROM missing_person_cases
+        ORDER BY last_name ASC, first_name ASC
+    """)
+    rows = cur.fetchall()
+    headers = [desc[0] for desc in cur.description]
+
+    with open(output_path, "w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.DictWriter(f, fieldnames=headers, extrasaction="ignore")
+        writer.writeheader()
+        for row in rows:
+            cleaned = {
+                k: ("" if v is None else str(v).strip())
+                for k, v in dict(row).items()
+            }
+            writer.writerow(cleaned)
+
+    return len(rows)

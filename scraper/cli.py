@@ -41,8 +41,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    seed_parser = subparsers.add_parser("seed", help="Seed case rows from listing pages.")
-    seed_parser.set_defaults(command="seed")
+    subparsers.add_parser("seed", help="Seed case rows from listing pages.")
 
     hydrate_parser = subparsers.add_parser(
         "hydrate",
@@ -54,7 +53,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Only hydrate the first N unhydrated cases.",
     )
-    hydrate_parser.set_defaults(command="hydrate")
 
     both_parser = subparsers.add_parser(
         "seed-and-hydrate",
@@ -66,7 +64,17 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Only hydrate the first N unhydrated cases after seeding.",
     )
-    both_parser.set_defaults(command="seed-and-hydrate")
+
+    export_parser = subparsers.add_parser(
+        "export",
+        help="Export cases to CSV.",
+    )
+    export_parser.add_argument(
+        "--output",
+        type=str,
+        default="/app/data/missing_persons.csv",
+        help="Output CSV file path (default: /app/data/missing_persons.csv).",
+    )
 
     return parser
 
@@ -78,7 +86,8 @@ def main() -> None:
     settings = get_settings()
     configure_logging(settings.log_dir)
 
-    logging.getLogger(__name__).info("Starting command: %s", args.command)
+    log = logging.getLogger(__name__)
+    log.info("Starting command: %s", args.command)
 
     if args.command == "seed":
         run_seed(settings)
@@ -91,6 +100,14 @@ def main() -> None:
     if args.command == "seed-and-hydrate":
         run_seed(settings)
         run_hydrate(settings, limit=args.limit)
+        return
+
+    if args.command == "export":
+        from scraper.db import export_to_csv, get_connection
+        output_path = Path(args.output)
+        conn = get_connection(settings)
+        count = export_to_csv(conn, output_path)
+        log.info("Exported %s rows to %s", count, output_path)
         return
 
     parser.error(f"Unknown command: {args.command}")

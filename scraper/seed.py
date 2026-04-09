@@ -20,15 +20,31 @@ def build_page_url(settings: Settings, page_number: int) -> str:
     return f"{settings.list_url}?{urlencode({'page': page_number})}"
 
 
-def run_seed(settings: Settings, resume: bool = True) -> None:
+def get_seeded_count(conn) -> int:
+    cur = conn.execute("SELECT COUNT(*) FROM missing_person_cases")
+    return cur.fetchone()[0]
+
+
+def run_seed(settings: Settings) -> None:
     conn = get_connection(settings)
     init_db(conn)
 
+    already_seeded = get_seeded_count(conn)
+    pages_already_done = already_seeded // 10
+    start_page = pages_already_done
+
+    if start_page > 0:
+        logger.info(
+            "Found %s existing rows (~%s pages already done), resuming from page %s",
+            already_seeded,
+            pages_already_done,
+            start_page,
+        )
+
     session = build_session(settings)
 
-    logger.info("Fetching initial listing page: %s", settings.list_url)
+    logger.info("Fetching initial listing page to detect last page number")
     first_html = fetch_text(session, settings.list_url, settings.request_timeout)
-
     last_page = get_last_listing_page_number(first_html)
     logger.info("Detected last listing page: %s", last_page)
 
@@ -36,24 +52,17 @@ def run_seed(settings: Settings, resume: bool = True) -> None:
     total_inserted = 0
     base_delay = 1.0 / settings.list_rate_limit
 
-    for page_number in range(0, last_page + 1):
+    for page_number in range(start_page, last_page + 1):
         page_url = build_page_url(settings, page_number)
 
         if page_number == 0:
             html = first_html
         else:
-            # jitter: base delay + random extra 0.5-2.0s
             delay = base_delay + random.uniform(0.5, 2.0)
-
-            # every 20 pages, take a longer break and reset the session
-            if page_number % 20 == 0:
-                longer_pause = random.uniform(5.0, 10.0)
-                logger.info(
-                    "Taking a longer break at page %s (%.1fs) and resetting session",
-                    page_number,
-                    longer_pause,
-                )
-                time.sleep(longer_pause)
+            if page_number % 15 == 0:
+                pause = random.uniform(8.0, 15.0)
+                logger.info("Taking break at page %s (%.1fs), resetting session", page_number, pause)
+                time.sleep(pause)
                 session.close()
                 session = build_session(settings)
             else:
@@ -63,19 +72,6 @@ def run_seed(settings: Settings, resume: bool = True) -> None:
 
         cases = parse_listing_page(html, settings.base_url)
         logger.info("Seeding page %s -> parsed %s cases", page_number, len(cases))
-
-        if resume and cases:
-            profile_numbers = [c.profile_number for c in cases]
-            placeholders = ",".join("?" * len(profile_numbers))
-            cur = conn.execute(
-                f"SELECT COUNT(*) FROM missing_person_cases WHERE profile_number IN ({placeholders})",
-                profile_numbers,
-            )
-            existing_count = cur.fetchone()[0]
-            if existing_count == len(cases):
-                logger.info("Page %s already fully seeded, skipping upserts.", page_number)
-                total_seen += len(cases)
-                continue
 
         for case in cases:
             seed_case(
@@ -89,8 +85,4 @@ def run_seed(settings: Settings, resume: bool = True) -> None:
 
         total_seen += len(cases)
 
-    logger.info(
-        "Seed complete. Parsed rows=%s, upsert operations=%s",
-        total_seen,
-        total_inserted,
-    )
+    logger.info("Seed complete. Parsed rows=%s, upsert operations=%s", total_seen, total_inserted)
