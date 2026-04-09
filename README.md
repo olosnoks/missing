@@ -31,7 +31,7 @@ The scraper is designed for repeatable local execution, conservative network beh
 
 ## Overview
 
-The project runs in two primary phases:
+The project runs in two primary phases plus an optional export step:
 
 1. **Seed**
    - Crawl the paginated search results.
@@ -48,7 +48,13 @@ The project runs in two primary phases:
    - Normalize key values where possible.
    - Persist both mapped fields and raw field capture for auditability and future parser improvements.
 
-This separation is intentional. The seed phase gives you a fast, resumable inventory of the entire corpus, while hydrate performs the slower detail-page enrichment pass.
+3. **Export**
+   - Export all hydrated case records to a CSV file.
+   - Null values are replaced with empty strings for clean spreadsheet import.
+   - Output is UTF-8 with BOM so Word and Excel render special characters correctly.
+
+This separation is intentional. The seed phase gives you a fast, resumable inventory of the entire corpus, while hydrate performs the slower detail-page enrichment pass. Export is a one-shot operation that can be run at any time after seeding or hydrating.
+
 ---
 
 ## How the target site works
@@ -85,6 +91,7 @@ Important implementation detail: the listing page is **not** table-row based. Re
 - Bind-mounted persistence for data and logs.
 - Seed phase to collect canonical case identities.
 - Hydrate phase to enrich existing rows from detail pages.
+- CSV export for use in Excel, Word, or any spreadsheet tool.
 - Parser normalization for names, dates, and selected structured fields.
 - Raw HTML and raw field retention to reduce re-scrape pain when parsing rules change.
 - Conservative rate control and retry-ready configuration model.
@@ -122,9 +129,9 @@ missing/
 | `docker-compose.yml` | Defines the runtime service, mounts, and command overrides. |
 | `.env` | Runtime configuration for URLs, DB path, retry behavior, and rate limits. |
 | `requirements.txt` | Python dependencies for scraping, parsing, and SQLite interaction. |
-| `scraper/cli.py` | Command-line entry point for `seed`, `hydrate`, and combined runs. |
+| `scraper/cli.py` | Command-line entry point for `seed`, `hydrate`, `export`, and combined runs. |
 | `scraper/config.py` | Environment loading and typed runtime configuration. |
-| `scraper/db.py` | SQLite connection management and DB write helpers. |
+| `scraper/db.py` | SQLite connection management, DB write helpers, and CSV export logic. |
 | `scraper/http.py` | HTTP client logic, retry/backoff behavior, and request policy. |
 | `scraper/models.py` | Internal data models such as `SeedCase` and `HydratedCase`. |
 | `scraper/parsers.py` | HTML parsing for listing pages and case detail pages. |
@@ -141,10 +148,11 @@ missing/
 - Docker Engine 24.x or newer recommended.
 - Docker Compose plugin (`docker compose`) available.
 - Internet connectivity to `www.missinginms.msstate.edu`.
+- Approximately **50 MB of RAM** allocated to the Docker container during scraping. The scraper is intentionally single-threaded and sequential during hydration so memory usage stays low and predictable.
 - Sufficient local disk for:
-  - SQLite database,
+  - SQLite database (roughly 200–400 MB fully hydrated with raw HTML retained),
   - optional logs,
-  - and any future exported artifacts.
+  - and exported CSV artifacts.
 
 ### Tested operating model
 
@@ -195,7 +203,7 @@ CONCURRENCY=8
 USER_AGENT=missinginms-scraper/1.0 (+local research use)
 ```
 
-Start conservative. The site may tolerate more, but “allowed” and “wise” are not synonyms.
+Start conservative. The site may tolerate more, but "allowed" and "wise" are not synonyms.
 
 ### 4. Build the container image
 
@@ -219,6 +227,18 @@ docker compose run --rm missing python -m scraper.cli hydrate
 
 ```bash
 docker compose run --rm missing python -m scraper.cli seed-and-hydrate
+```
+
+### 8. Export to CSV
+
+```bash
+docker compose run --rm missing python -m scraper.cli export
+```
+
+The CSV file will be written to:
+
+```text
+./data/missing_persons.csv
 ```
 
 If everything is wired correctly, the SQLite file will appear at:
@@ -309,6 +329,8 @@ What this does:
 - parses labeled fields from the detail page,
 - updates the DB with enriched fields, raw field maps, raw HTML, and image URLs when available.
 
+Hydrate is resumable. If the run is interrupted, restarting it will skip already-hydrated rows and continue from where it left off.
+
 ### Run both phases
 
 ```bash
@@ -316,6 +338,65 @@ docker compose run --rm missing python -m scraper.cli seed-and-hydrate
 ```
 
 This is the standard full-run command for first-time population or full refresh.
+
+### Export to CSV
+
+```bash
+docker compose run --rm missing python -m scraper.cli export
+```
+
+What this does:
+- reads all rows from `missing_person_cases`,
+- replaces all NULL values with empty strings,
+- strips leading and trailing whitespace from all fields,
+- sorts results alphabetically by last name then first name,
+- writes the output to `/app/data/missing_persons.csv` which maps to `./data/missing_persons.csv` on the host.
+
+The CSV uses UTF-8 encoding with a byte order mark (BOM) so that Excel and Word on both Windows and macOS open it without character encoding issues.
+
+To specify a custom output path:
+
+```bash
+docker compose run --rm missing python -m scraper.cli export --output /app/data/my_export.csv
+```
+
+#### Exported columns
+
+| Column | Description |
+|---|---|
+| `profile_number` | Unique case identifier. |
+| `full_name` | Reconstructed full name. |
+| `first_name` | First name. |
+| `middle_name` | Middle name. |
+| `last_name` | Last name. |
+| `case_status` | Current case status, e.g. Missing. |
+| `repository_status` | Repository open/closed status. |
+| `general_age` | Age category, e.g. Adult, Teen, Child. |
+| `sex` | Sex of the missing person. |
+| `race_ancestry` | Race or ancestry as listed. |
+| `eye_color` | Eye color. |
+| `hair_description` | Hair description. |
+| `date_missing` | Date reported missing. |
+| `date_last_seen` | Date last seen. |
+| `city` | City where person went missing. |
+| `county` | County where person went missing. |
+| `state` | State. |
+| `agency_name` | Investigating agency name. |
+| `agency_telephone` | Agency contact telephone. |
+| `agency_contact` | Agency contact person. |
+| `case_circumstances` | Narrative circumstances of disappearance. |
+| `profile_url` | Direct link to the full case profile. |
+
+#### Importing the CSV into Excel or Word
+
+**Excel:**
+Open Excel, go to **Data → From Text/CSV**, select `missing_persons.csv`, and click Load. Excel will detect column headers automatically.
+
+**Word:**
+Open Word, go to **Insert → Table → Convert Text to Table**, or simply open the CSV file directly from File → Open and Word will prompt you to parse it as a delimited file.
+
+**Numbers (iPad/Mac):**
+Open the Files app, tap the CSV file, and Numbers will import it automatically with columns detected.
 
 ### Open a shell inside the container
 
@@ -412,236 +493,3 @@ The hydrate phase maps case-page labels into normalized columns where possible. 
 - `case_notes`
 
 The parser also reconstructs `full_name` from first, middle, and last name components when available.
-
-### Raw retention strategy
-
-The project preserves source fidelity through additional retained values such as:
-
-- raw field map,
-- raw HTML,
-- image URLs,
-- derived primary image URL,
-- additional image URLs.
-
-This matters because public-facing Drupal content tends to drift over time. Keeping raw capture reduces the need to re-fetch everything every time the site changes a label or class name.
-
-### Planned related tables
-
-These are either planned or likely next-stage expansions:
-
-- `case_images`
-- `scrape_runs`
-- `fetch_failures`
-- `field_audit` or parser diagnostics tables
-
----
-
-## Scraper workflow
-
-### Phase 1: seed
-
-The seed phase begins at the public search page and inspects pagination. The live site currently shows pages beginning at `page=0` and a `Last` link that currently targets `page=114`, so enumeration cannot stop at the first page.
-
-The parser extracts:
-- profile URL,
-- profile number,
-- display name,
-- case status.
-
-Each result card currently presents `Profile #`, `Name`, and `Case Status` as distinct visible values on the page, making it possible to build the initial inventory without visiting every detail page first.
-
-### Phase 2: hydrate
-
-The hydrate phase visits `/case/{profile_number}` for each existing seeded row. The parser inspects Drupal-style `.field` blocks, reads `.field__label` and `.field__item` values, maps known labels to normalized field names, and stores unmapped raw data alongside structured values.
-
-### Normalization behavior
-
-Current normalization logic includes:
-
-- whitespace normalization,
-- ISO date conversion where parsing succeeds,
-- full-name reconstruction,
-- image URL collection,
-- coordinate extraction from map text when present.
-
-Dates are normalized to `YYYY-MM-DD` when parseable; otherwise the original string is preserved rather than discarded.
-
----
-
-## Parsing behavior
-
-### Listing parser reality
-
-The listing parser was updated to reflect the live site structure. Search results are currently rendered as repeated card-like entries, not table rows, and links to the same profile appear multiple times within a single result card, including:
-- `Open Profile`,
-- profile number,
-- first name,
-- and last name.
-
-That means a reliable listing parser must:
-- deduplicate repeated `/case/{id}` links within a result card,
-- derive the canonical profile number from the URL,
-- ignore “Open Profile” text,
-- and stitch together name fragments when necessary.
-
-### Case parser reality
-
-The case parser assumes a Drupal-style field layout and extracts data from repeated `.field` containers with label/value sub-elements. This is more resilient than scraping raw text by position and gives the project a fighting chance when the site changes presentation but keeps semantic field wrappers.
-
-### Image extraction
-
-The parser currently collects image URLs by inspecting `<img src>` values and keeping URLs that appear to resolve to Drupal-managed file paths such as `/files/` or derived style assets. This keeps image capture selective rather than pulling in every decorative site asset.
-
----
-
-## Operational guidance
-
-### Run order
-
-For a first-time scrape:
-
-```bash
-docker compose build
-docker compose run --rm missing python -m scraper.cli seed
-docker compose run --rm missing python -m scraper.cli hydrate
-```
-
-For recurring updates:
-
-```bash
-docker compose run --rm missing python -m scraper.cli seed-and-hydrate
-```
-
-### Safe tuning strategy
-
-Do this in order:
-
-1. Start with low list and detail rates.
-2. Confirm successful completion.
-3. Check for HTTP errors, timeouts, and parser misses.
-4. Increase concurrency gradually.
-5. Re-run on a partial subset if you add aggressive parallelism.
-
-### Logging
-
-If your compose file mounts `./logs:/app/logs`, keep it. Logs are cheap, regret is expensive.
-
-A useful next enhancement is structured JSON logging so failures can be grouped by:
-- HTTP status,
-- URL,
-- phase,
-- retry count,
-- and parser outcome.
-
-### Scheduling
-
-Once stable, this project is well-suited for:
-- `cron`,
-- a systemd timer,
-- or a scheduled CI pipeline on a private runner.
-
-Example cron entry:
-
-```cron
-0 2 * * * cd /path/to/missing && docker compose run --rm missing python -m scraper.cli seed-and-hydrate >> ./logs/cron.log 2>&1
-```
-
----
-
-## Troubleshooting
-
-### Build fails
-
-Run:
-
-```bash
-docker compose build --no-cache
-```
-
-If dependency resolution fails, verify:
-- network access,
-- `requirements.txt`,
-- and your Docker installation.
-
-### Database file not created
-
-Check:
-- `DB_PATH` in `.env`,
-- that `./data` exists,
-- that the bind mount path is correct,
-- and that the container user can write to the mounted directory.
-
-### Seed returns zero rows
-
-Likely causes:
-- the listing parser is outdated,
-- the site changed markup,
-- requests are failing silently,
-- or your scraper is still using old row-based assumptions.
-
-Confirm the live listing still exposes `Profile #`, `Name`, and `Case Status` blocks on the search page.
-
-### Hydrate runs but fields are sparse
-
-Likely causes:
-- case-page selectors no longer match the field structure,
-- labels changed,
-- the site is serving alternate markup,
-- or the parser is only mapping a subset of fields.
-
-Because raw field capture is preserved, inspect the raw field map before rewriting the whole parser. Do not debug blind like it’s 2009.
-
-### 403 or throttling behavior
-
-Reduce:
-- `LIST_RATE_LIMIT`
-- `DETAIL_RATE_LIMIT`
-- `CONCURRENCY`
-
-Then retry with backoff enabled.
-
-Even if the site can technically tolerate high request velocity, your first duty is stable ingestion, not speedrun glory.
-
-### Name parsing looks odd
-
-The site may expose names as multiple links within the same result card, which can lead to partial or duplicated name capture if parser logic is too naive. The current parser intentionally ignores:
-- `Open Profile`,
-- bare numeric profile text,
-- and known status values,
-while joining remaining linked name fragments into a canonical full name.
-
----
-
-## Example operator workflow
-
-### First-time setup
-
-```bash
-git clone <your-repo-url> missing
-cd missing
-mkdir -p data logs
-cp .env.example .env  # if present
-docker compose build
-docker compose run --rm missing python -m scraper.cli seed
-docker compose run --rm missing python -m scraper.cli hydrate
-```
-
-### Regular update run
-
-```bash
-cd /path/to/missing
-docker compose run --rm missing python -m scraper.cli seed-and-hydrate
-```
-
-### Verify results
-
-```bash
-sqlite3 ./data/missinginms.sqlite3 "SELECT COUNT(*) FROM missing_person_cases;"
-sqlite3 ./data/missinginms.sqlite3 "SELECT profile_number, full_name, case_status FROM missing_person_cases ORDER BY profile_number DESC LIMIT 20;"
-```
-
----
-
-## Legal and operational note
-
-This project is intended to collect publicly exposed data from a public website into a local research database. Operators should review the target site's terms, public access expectations, and any relevant policy constraints before large-scale or recurring scraping. The public site currently exposes searchable case listings and direct case profile URLs, which makes collection technically feasible, but technical feasibility is not the same thing as permission policy.
